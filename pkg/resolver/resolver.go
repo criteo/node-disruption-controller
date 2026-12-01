@@ -221,9 +221,14 @@ func (r *Resolver) GetNodesFromNamespacedPVCSelector(ctx context.Context, pvcSel
 			return nodeSet, err
 		}
 
-		for _, node := range nodes.Items {
-			nodeNames.Insert(node.Name)
+		// A PV with node affinity matching zero or multiple nodes is considered remote volume
+		// Remote volumes on GKE have a NodeAffinity to the whole zone (ex: topology.gke.io/zone=us-west1-b)
+		// Some remote volumes have no NodeAffinity
+		if len(nodes.Items) != 1 {
+			logger.Info("Skipping PV because its NodeAffinity does not match exactly one node", "pv_name", pv.Name, "matching_nodes", len(nodes.Items))
+			continue
 		}
+		nodeNames.Insert(nodes.Items[0].Name)
 	}
 
 	return nodeSet, nil

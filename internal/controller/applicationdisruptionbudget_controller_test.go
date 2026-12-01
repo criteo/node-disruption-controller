@@ -270,6 +270,70 @@ var _ = Describe("ApplicationDisruptionBudget controller", func() {
 			})
 		})
 
+		When("PV affinity matches several nodes", func() {
+			It("is ignored by ADB", func() {
+				By("Creating PV usable from node1 and node2, like a zonal network disk")
+				resources := make(corev1.ResourceList, 1)
+				resources[corev1.ResourceStorage] = *resource.NewQuantity(100, resources.Storage().Format)
+
+				PVMatchingSeveralNodes := &corev1.PersistentVolume{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "zonal-pv",
+					},
+					Spec: corev1.PersistentVolumeSpec{
+						Capacity:               resources,
+						AccessModes:            []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						PersistentVolumeSource: corev1.PersistentVolumeSource{CSI: &corev1.CSIPersistentVolumeSource{Driver: "test", VolumeHandle: "test"}},
+						NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{
+							NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+								MatchExpressions: []corev1.NodeSelectorRequirement{{
+									Key:      "testselect",
+									Operator: corev1.NodeSelectorOpIn,
+									Values:   []string{"test1"},
+								}},
+							}},
+						}},
+					},
+				}
+				Expect(k8sClient.Create(ctx, PVMatchingSeveralNodes)).Should(Succeed())
+
+				By("Adding PVC")
+				pvc := newPVC("pvc", ADBNamespace, "zonal-pv", podLabels)
+				Expect(k8sClient.Create(ctx, pvc.DeepCopy())).Should(Succeed())
+				Expect(k8sClient.Status().Update(ctx, pvc.DeepCopy())).Should(Succeed())
+
+				By("creating a budget that accepts one disruption")
+				adb := &nodedisruptionv1alpha1.ApplicationDisruptionBudget{
+					TypeMeta: metav1.TypeMeta{
+						APIVersion: "nodedisruption.criteo.com/v1alpha1",
+						Kind:       "ApplicationDisruptionBudget",
+					},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      ADBname,
+						Namespace: ADBNamespace,
+					},
+					Spec: nodedisruptionv1alpha1.ApplicationDisruptionBudgetSpec{
+						PodSelector:    metav1.LabelSelector{MatchLabels: podLabels},
+						PVCSelector:    metav1.LabelSelector{MatchLabels: podLabels},
+						MaxDisruptions: 1,
+					},
+				}
+				Expect(k8sClient.Create(ctx, adb)).Should(Succeed())
+
+				By("checking the ApplicationDisruptionBudget updated the status and has seen no nodes")
+				Eventually(func() int {
+					err := k8sClient.Get(ctx, types.NamespacedName{
+						Namespace: ADBNamespace,
+						Name:      ADBname,
+					}, adb)
+					Expect(err).Should(Succeed())
+					return adb.Status.DisruptionsAllowed
+				}, timeout, interval).Should(Equal(1))
+
+				Expect(adb.Status.WatchedNodes).Should(BeEmpty())
+			})
+		})
+
 		When("PVC is pending", func() {
 			It("is ignored by ADB", func() {
 				By("Adding PVC")
