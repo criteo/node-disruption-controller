@@ -169,6 +169,8 @@ The main reason of using a PVC selector is to ensure that node that contains dat
 in the event of pods not running on node.
 
 The PVC selector only make sense if you are using local storage and PV have a nodeAffinity that is set.
+A PV is only linked to a node when its nodeAffinity matches exactly one node. PVs without nodeAffinity, or whose
+nodeAffinity matches several nodes (e.g. zonal network disks), are considered remote storage and ignored.
 
 ##### Application level healthcheck
 
