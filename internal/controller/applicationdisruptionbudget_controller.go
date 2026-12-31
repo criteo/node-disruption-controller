@@ -42,6 +42,7 @@ import (
 	errorsk8s "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -60,9 +61,10 @@ type ApplicationDisruptionBudgetConfig struct {
 // ApplicationDisruptionBudgetReconciler reconciles a ApplicationDisruptionBudget object
 type ApplicationDisruptionBudgetReconciler struct {
 	client.Client
-	Scheme  *runtime.Scheme
-	HTTPCli *http.Client
-	Config  ApplicationDisruptionBudgetConfig
+	Scheme   *runtime.Scheme
+	Recorder record.EventRecorder
+	HTTPCli  *http.Client
+	Config   ApplicationDisruptionBudgetConfig
 }
 
 //+kubebuilder:rbac:groups=nodedisruption.criteo.com,resources=applicationdisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
@@ -70,6 +72,7 @@ type ApplicationDisruptionBudgetReconciler struct {
 //+kubebuilder:rbac:groups=nodedisruption.criteo.com,resources=applicationdisruptionbudgets/finalizers,verbs=update
 
 //+kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;nodes,verbs=get;list;watch
+//+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -110,10 +113,20 @@ func (r *ApplicationDisruptionBudgetReconciler) Reconcile(ctx context.Context, r
 	UpdateADBMetrics(ref, adb)
 	logger.Info("Start reconcile of adb", "version", adb.ResourceVersion)
 
+	// Sync resolves selected nodes twice. Report each warning at most once per
+	// reconciliation; the EventRecorder coalesces repeated events across reconciles.
+	seenWarnings := map[[2]string]bool{}
+	warn := func(reason, message string) {
+		key := [2]string{reason, message}
+		if r.Recorder != nil && !seenWarnings[key] {
+			seenWarnings[key] = true
+			r.Recorder.Event(adb, corev1.EventTypeWarning, reason, message)
+		}
+	}
 	resolver := ApplicationDisruptionBudgetResolver{
 		ApplicationDisruptionBudget: adb.DeepCopy(),
 		Client:                      r.Client,
-		Resolver:                    resolver.Resolver{Client: r.Client},
+		Resolver:                    resolver.Resolver{Client: r.Client, Warn: warn},
 		original:                    adb,
 	}
 
@@ -172,6 +185,7 @@ func (r *ApplicationDisruptionBudgetReconciler) MapFuncBuilder() handler.MapFunc
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ApplicationDisruptionBudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.Recorder = mgr.GetEventRecorderFor("application-disruption-budget-controller")
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(controller.TypedOptions[reconcile.Request]{SkipNameValidation: ptr.To(true)}). // TODO(j.clerc): refactor tests to avoid skipping name validation
 		For(&nodedisruptionv1alpha1.ApplicationDisruptionBudget{}).

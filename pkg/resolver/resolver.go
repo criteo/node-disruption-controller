@@ -22,6 +22,14 @@ import (
 // Resolver use Kubernetes selectors to return resources
 type Resolver struct {
 	Client client.Client
+	// Warn optionally reports budget configuration warnings without changing node selection.
+	Warn func(reason, message string)
+}
+
+func (r *Resolver) warnRemotePV(name, detail string) {
+	if r.Warn != nil {
+		r.Warn("RemoteVolumeIgnored", fmt.Sprintf("Ignoring persistent volume %s matched by pvcSelector: %s", name, detail))
+	}
 }
 
 // NodeSet is a set of (Kubernetes) Node names stored as string
@@ -190,6 +198,7 @@ func (r *Resolver) GetNodesFromNamespacedPVCSelector(ctx context.Context, pvcSel
 
 		if pv.Spec.NodeAffinity == nil || pv.Spec.NodeAffinity.Required == nil {
 			logger.Info("Skipping PV because NodeAffinity or Required is not defined", "pv_name", pv.Name)
+			r.warnRemotePV(pv.Name, "required node affinity is not defined")
 			continue
 		}
 
@@ -204,6 +213,7 @@ func (r *Resolver) GetNodesFromNamespacedPVCSelector(ctx context.Context, pvcSel
 		if labelSelector.Empty() && fieldSelector.Empty() {
 			// Ignore this PV
 			logger.Info("Skipping PV because there are no selector defined", "pv_name", pv.Name)
+			r.warnRemotePV(pv.Name, "node affinity contains no selectors")
 			continue
 		}
 
@@ -226,6 +236,7 @@ func (r *Resolver) GetNodesFromNamespacedPVCSelector(ctx context.Context, pvcSel
 		// Some remote volumes have no NodeAffinity
 		if len(nodes.Items) != 1 {
 			logger.Info("Skipping PV because its NodeAffinity does not match exactly one node", "pv_name", pv.Name, "matching_nodes", len(nodes.Items))
+			r.warnRemotePV(pv.Name, fmt.Sprintf("node affinity matches %d nodes instead of exactly one", len(nodes.Items)))
 			continue
 		}
 		nodeNames.Insert(nodes.Items[0].Name)
